@@ -654,3 +654,23 @@ footer p {
     padding: 15px;
     min-height: 200px;
 }
+
+.btn {
+  text-decoration: none;
+}
+
+.landing-buttons {
+  margin-top: 1.25rem;
+}
+
+.features-section {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 2rem;
+  margin: 2.5rem 0;
+}
+
+.feature-card h2 {
+  font-size: 1.2rem;
+  margin-bottom: 0.4rem;
+}

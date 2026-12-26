@@ -1,131 +1,71 @@
-# 🎯 JobRecommendation
+<img src="static/logo.svg" width="56" alt="">
 
-Welcome to **JobRecommendation** — a complete web-based platform that intelligently connects job seekers with ideal opportunities and helps companies manage their postings and candidates with ease.
+# CareerQuest
 
-This repository contains the final implementation of a job compatibility and recommendation system built with Flask, HTML/CSS, and SQLite.
+A small job board that tells job seekers how well each job fits them, and why. Built with Flask and SQLite in April 2025, made safer and tested in December 2026.
 
-## 📚 Table of Contents
+![A job with its score of 70% and the five parts of the score](docs/recommendations.webp)
 
-- [About](#about)
-- [Features](#features)
-- [Project Structure](#project-structure)
-- [Installation](#installation)
-- [Usage](#usage)
-- [Contributing](#contributing)
-- [License](#license)
+It runs on your own computer. There is no public copy.
 
-## 📖 About
+## How to use it
 
-**JobRecommendation** is a lightweight yet powerful job matching system designed to:
+- **Job seekers** fill in a profile (place, hours, work mode, skills, what they need at work) and get the open jobs in order of fit.
+- **Companies** add, change and delete their own jobs.
+- **Administrators** see all data under `/admin`.
 
-- Assist job seekers in discovering jobs tailored to their skills and interests.
-- Empower companies to create, manage, and track job listings efficiently.
-- Enable seamless interaction between users and companies via an intuitive web interface.
+## Run it
 
-It leverages a basic job-matching algorithm (skills compatibility) and provides separate dashboards for job seekers and recruiters.
+You need Python 3.11 or newer.
 
-## 🌟 Features
-
-- ✅ **User Authentication** – Login and registration system.
-- 🎯 **Job Compatibility System** – Find jobs that best match your profile.
-- 🧠 **Smart Recommendations** – Personalized job suggestions based on profile data.
-- 👤 **User Dashboard** – View saved jobs, update profile, and explore opportunities.
-- 🏢 **Company Dashboard** – Post, edit, and manage job listings.
-- 📄 **Profile Management** – Dynamic profile creation for both job seekers and recruiters.
-- 💡 **Clean UI** – Responsive front-end templates using HTML, CSS, and JavaScript.
-
-## 📁 Project Structure
-
-```text
-.
-├── app.py                # Main Flask application
-├── database.py           # SQLite DB setup and models
-├── reset_db.py           # DB reset/init script
-├── instance/
-│   └── careerquest.db    # SQLite database file(created automatically, the database isn't hosted.)
-├── static/
-│   ├── script.js         # Front-end JavaScript
-│   └── styles.css        # Custom styling
-├── templates/            # HTML templates (Jinja2)
-│   ├── index.html
-│   ├── login.html
-│   ├── register.html
-│   ├── dashboard.html
-│   ├── all_jobs.html
-│   ├── job_compatibility.html
-│   ├── job_recommendations.html
-│   ├── navbar.html
-│   └── profile.html
-├── structure.txt         # Basic project notes/structure
-├── .gitignore
-├── requirements.txt
-└── README.md
+```sh
+git clone https://github.com/Sushan-Adhikari/JobRecommendation
+cd JobRecommendation
+python3 -m venv venv && source venv/bin/activate
+pip install -r requirements.txt
+python reset_db.py --demo     # new database with made-up jobs, prints the passwords
+python app.py                 # http://127.0.0.1:5001
 ```
 
-## 🛠️ Installation
+`reset_db.py` deletes all data. Leave out `--demo` to start with only the administrator. Set `SECRET_KEY` if you want to stay logged in when the server restarts.
 
-1. **Clone the repository:**
+## How the score works
 
-   ```bash
-   git clone https://github.com/Sushan-Adhikari/JobRecommendation.git
-   cd JobRecommendation
-   ```
+```mermaid
+flowchart LR
+  p[Profile] --> f
+  j[Job] --> f["Five numbers<br>from 0 to 1"]
+  f --> s["Weighted sum"] --> l["Jobs in order"]
+```
 
-2. **Create a virtual environment:**
+| Part | Weight | Rule |
+|---|---:|---|
+| Place | 30% | how many of city, state and country are the same |
+| Skills | 30% | TF-IDF similarity of your text and the qualifications |
+| Work mode | 20% | 100% if you accept it, otherwise 20% |
+| Hours | 10% | falls to 0 at ten hours of difference |
+| Needs at work | 10% | how many of your needs the job lists |
 
-   ```bash
-   # On macOS/Linux
-   python3 -m venv venv
-   source venv/bin/activate
+The weights are fixed numbers in the code, not learned from data, and this repository has no test with real job seekers. So the score is a way to sort jobs and not a chance of getting one. TF-IDF compares words, so “ML” and “machine learning” do not match.
 
-   # On Windows
-   python -m venv venv
-   .\venv\Scripts\activate
-   ```
+## What changed in 2026
 
-3. **Install dependencies:**
-   ```bash
-   pip install -r requirements.txt
-   ```
+- Anybody could register as an administrator by changing the form. This is no longer possible.
+- The API showed names, email addresses and needs at work of every user without a login. Now you only get your own.
+- The fixed administrator password and secret key are gone, and links to apply must be web addresses.
+- The score was written three times, now once. Packages with known vulnerabilities were updated.
 
-## 🚀 Usage
+## Test it
 
-1. **Initialize/Reset the database:**
+```sh
+pip install -r requirements-dev.txt
+python -m pytest
+```
 
-   ```bash
-   python3 reset_db.py
-   ```
+The tests cover signing up, the order of the jobs, the five rules, and who may see or change what.
 
-   _Note: This will delete any existing data._
+## Limits
 
-2. **Run the application:**
+This is a learning project. Before real use it would need email checks, a limit on login attempts, tokens in the forms and a proper web server.
 
-   ```bash
-   python3 app.py
-   ```
-
-3. **Visit the app in your browser:**
-   Open your web browser and navigate to http://127.0.0.1:5001
-
-## 🤝 Contributing
-
-Contributions are welcome! To get started:
-
-1. **Fork** this repository.
-2. **Create your feature branch:**
-   ```bash
-   git checkout -b feature/YourAmazingFeature
-   ```
-3. **Commit your changes:**
-   ```bash
-   git commit -m 'Add some AmazingFeature'
-   ```
-4. **Push to the branch:**
-   ```bash
-   git push origin feature/YourAmazingFeature
-   ```
-5. **Open a Pull Request.** Please provide a clear description of the changes.
-
-## 📝 License
-
-This project is licensed under the MIT License — see the [LICENSE](LICENSE) file.
+[MIT](LICENSE)

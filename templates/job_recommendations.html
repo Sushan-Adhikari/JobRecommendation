@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Job Recommendations - CareerQuest</title>
+    <link rel="icon" href="{{ url_for('static', filename='logo.svg') }}" />
     <link
       rel="stylesheet"
       href="{{ url_for('static', filename='styles.css') }}"
@@ -159,7 +160,7 @@
             if (job.factors[factor] !== undefined) {
               const factorElement = document.createElement("p");
               factorElement.innerHTML = `${
-                factor.charAt(0).toUpperCase() + factor.slice(1)
+                factor.charAt(0).toUpperCase() + factor.slice(1).replace("_", " ")
               }: <span>${formatScore(job.factors[factor])}</span>`;
               scoreDetails.appendChild(factorElement);
             }

@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Job Compatibility - CareerQuest</title>
+    <link rel="icon" href="{{ url_for('static', filename='logo.svg') }}" />
     <link
       rel="stylesheet"
       href="{{ url_for('static', filename='styles.css') }}"
@@ -223,16 +224,12 @@
           applyButton.textContent = "Apply for this Job";
           applyButton.href = job.application_link;
           applyButton.target = "_blank"; // Open in new tab
+          applyButton.rel = "noopener noreferrer";
           applicationSection.appendChild(applyButton);
         } else {
-          // Add placeholder button if no link
-          const applyButton = document.createElement("button");
-          applyButton.className = "btn btn-primary";
-          applyButton.textContent = "Apply for this Job";
-          applyButton.addEventListener("click", () => {
-            alert("Application feature will be implemented in the future.");
-          });
-          applicationSection.appendChild(applyButton);
+          const note = document.createElement("p");
+          note.textContent = `The company gave no link. Look for ${job.company_name} to apply.`;
+          applicationSection.appendChild(note);
         }
 
         card.appendChild(applicationSection);

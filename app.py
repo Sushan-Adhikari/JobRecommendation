@@ -1,17 +1,12 @@
-# app.py - modifications to fix routing issues
-
 from flask import Flask, request, jsonify, render_template, redirect, url_for, flash, session
-from flask_cors import CORS
 from flask_login import LoginManager, login_user, logout_user, login_required, current_user
-from werkzeug.security import generate_password_hash
 from functools import wraps
 import os
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
-import numpy as np
-import json
+import secrets
 import uuid
-from datetime import datetime, timedelta
+from datetime import datetime
 
 
 # Import our models
@@ -23,43 +18,17 @@ from flask_admin.contrib.sqla import ModelView
 
 # Initialize the app
 app = Flask(__name__)
-app.config['SECRET_KEY'] = 'your-secret-key-change-in-production'
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///careerquest.db'
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
+# Set SECRET_KEY to stay logged in when the server restarts. Without it, every start uses a new one.
+app.config['SECRET_KEY'] = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
+app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL', 'sqlite:///careerquest.db')
+app.config['SESSION_COOKIE_SAMESITE'] = 'Lax'  # other websites cannot send forms in the name of a user
+app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1 hour
 
-# Initialize extensions
-CORS(app)
 db.init_app(app)
 
-# Change this section in app.py
 login_manager = LoginManager()
 login_manager.init_app(app)
 login_manager.login_view = 'login'
-
-# Add session configuration to ensure proper cleanup
-app.config['SESSION_REFRESH_EACH_REQUEST'] = True
-app.config['PERMANENT_SESSION_LIFETIME'] = 3600  # 1 hour
-app.config['SESSION_TYPE'] = 'filesystem'
-app.config['SESSION_FILE_DIR'] = os.path.join(os.getcwd(), 'flask_session')
-app.config['SESSION_USE_SIGNER'] = True
-
-# After initializing the login_manager, add this function
-@app.before_request
-def clear_session_on_restart():
-    """Force logout on server restart"""
-    # Check if user is authenticated but session has a different server instance
-    server_id = os.environ.get('SERVER_INSTANCE_ID', os.getpid())
-    if 'server_id' not in session:
-        # New session or server restarted
-        session['server_id'] = server_id
-        # If user was authenticated, log them out
-        if current_user.is_authenticated:
-            logout_user()
-    elif session.get('server_id') != server_id:
-        # Server restarted with existing session
-        session['server_id'] = server_id
-        if current_user.is_authenticated:
-            logout_user()
 
 @login_manager.user_loader
 def load_user(user_id):
@@ -118,6 +87,11 @@ admin.add_view(SecureModelView(User, db.session))
 admin.add_view(SecureModelView(Role, db.session))
 admin.add_view(SecureModelView(CompanyProfile, db.session))
 admin.add_view(SecureModelView(Job, db.session))
+
+def web_link(text):
+    """Keeps a link only if it is a web address, so that nobody can store a script in it."""
+    text = (text or '').strip()
+    return text if text.lower().startswith(('http://', 'https://')) else None
 
 # Helper functions for matching
 def calculate_location_similarity(user_location, job_location):
@@ -227,6 +201,14 @@ def register():
         email = request.form.get('email')
         password = request.form.get('password')
         account_type = request.form.get('account_type', 'user')
+
+        # The form offers these two, but anybody can send something else. Nobody may sign up as an administrator.
+        if account_type not in ('user', 'company'):
+            flash('Please choose job seeker or company')
+            return redirect(url_for('register'))
+        if not username or not email or not password:
+            flash('Please fill in every field')
+            return redirect(url_for('register'))
         
         if User.query.filter_by(username=username).first():
             flash('Username already exists')
@@ -240,12 +222,7 @@ def register():
         user.set_password(password)
         
         # Assign role based on account type
-        role = Role.query.filter_by(name=account_type).first()
-        if role:
-            user.roles.append(role)
-            print(f"Assigned role {role.name} to user {username}")
-        else:
-            print(f"Role {account_type} not found")
+        user.roles.append(Role.query.filter_by(name=account_type).one())
             
         db.session.add(user)
         db.session.commit()
@@ -409,7 +386,7 @@ def add_job():
                 location=request.form.get('location'),
                 job_type=request.form.get('job_type'),
                 job_description=request.form.get('job_description'),
-                application_link=request.form.get('application_link'),
+                application_link=web_link(request.form.get('application_link')),
                 application_status=request.form.get('application_status', 'Open')
             )
             
@@ -479,7 +456,7 @@ def edit_job(job_id):
             job.location = request.form.get('location')
             job.job_type = request.form.get('job_type')
             job.job_description = request.form.get('job_description')
-            job.application_link = request.form.get('application_link')
+            job.application_link = web_link(request.form.get('application_link'))
             job.application_status = request.form.get('application_status', 'Open')
             
             # Handle lists
@@ -552,20 +529,27 @@ def delete_job(job_id):
     return redirect(url_for('manage_jobs'))
 
 # API routes
-@app.route('/api/users/<user_id>', methods=['GET'])
-def get_user(user_id):
-    # Strip leading zeros from user_id to match database ID
+def score(user, job):
+    """How well a job fits a user: five factors from 0 to 1 and their weighted sum."""
     try:
-        user_id = int(user_id)
-    except ValueError:
-        return jsonify({"error": "Invalid user ID"}), 400
-        
-    user = User.query.get(user_id)
-    
-    if not user:
-        return jsonify({"error": "User not found"}), 404
-        
-    return jsonify(user.to_dict())
+        words = TfidfVectorizer().fit_transform([
+            (user.educational_background or '').lower(), ' '.join(job.get_qualifications_list()).lower()])
+        qualifications = float(cosine_similarity(words[0:1], words[1:2])[0][0])
+    except ValueError:  # no words to compare
+        qualifications = 0.0
+
+    factors = {
+        'location': calculate_location_similarity(user.location, job.location),
+        'hours': calculate_hours_compatibility(user.hours_per_week, job.weekly_hours),
+        'work_mode': calculate_work_mode_compatibility(
+            [user.remote_preference, user.hybrid_preference, user.in_person_preference], job.work_mode),
+        'accommodations': calculate_accommodations_match(
+            user.get_accommodations_list(), job.get_accommodations_list()),
+        'qualifications': qualifications,
+    }
+    return sum(WEIGHTS[name] * value for name, value in factors.items()), factors
+
+WEIGHTS = {'location': 0.3, 'hours': 0.1, 'work_mode': 0.2, 'accommodations': 0.1, 'qualifications': 0.3}
 
 @app.route('/api/current_user', methods=['GET'])
 @login_required
@@ -574,264 +558,46 @@ def get_current_user():
 
 @app.route('/api/jobs', methods=['GET'])
 def get_jobs():
-    # Filter by status if provided
     status = request.args.get('status')
-    if status:
-        jobs = Job.query.filter_by(application_status=status).all()
-    else:
-        jobs = Job.query.all()
-        
-    return jsonify([job.to_dict() for job in jobs])
+    jobs = Job.query.filter_by(application_status=status) if status else Job.query
+    return jsonify([job.to_dict() for job in jobs.all()])
 
 @app.route('/api/jobs/<job_id>', methods=['GET'])
 def get_job(job_id):
     job = db.session.get(Job, job_id)
-    
-    if not job:
-        return jsonify({"error": "Job not found"}), 404
-        
-    return jsonify(job.to_dict())
+    return jsonify(job.to_dict()) if job else (jsonify({'error': 'Job not found'}), 404)
 
 @app.route('/api/matches', methods=['GET'])
 @login_required
 @role_required('user')
 def get_matches_for_current_user():
-    user = current_user
-    return generate_matches_response(user)
-
-@app.route('/api/matches/<user_id>', methods=['GET'])
-def get_matches(user_id):
-    # Strip leading zeros from user_id to match database ID
-    try:
-        user_id = int(user_id)
-    except ValueError:
-        return jsonify({"error": "Invalid user ID"}), 400
-        
-    user = User.query.get(user_id)
-    
-    if not user:
-        return jsonify({"error": "User not found"}), 404
-        
-    return generate_matches_response(user)
-
-def generate_matches_response(user):
-    # Calculate compatibility scores for each job
-    try:
-        jobs = Job.query.filter_by(application_status='Open').all()
-        scores = []
-        
-        for job in jobs:
-            # Calculate various compatibility factors
-            location_score = calculate_location_similarity(user.location, job.location)
-            hours_score = calculate_hours_compatibility(user.hours_per_week, job.weekly_hours)
-            work_mode_score = calculate_work_mode_compatibility(
-                [user.remote_preference, user.hybrid_preference, user.in_person_preference],
-                job.work_mode
-            )
-            
-            accommodations_score = calculate_accommodations_match(
-                user.get_accommodations_list(),
-                job.get_accommodations_list()
-            )
-            
-            # Calculate text similarity between user background and job qualifications
-            user_text = user.educational_background or ""
-            job_text = ' '.join(job.get_qualifications_list())
-            
-            # Use TF-IDF for text matching
-            try:
-                vectorizer = TfidfVectorizer()
-                tfidf_matrix = vectorizer.fit_transform([user_text.lower(), job_text.lower()])
-                qualification_score = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])[0][0]
-            except:
-                qualification_score = 0.0
-                
-            # Weighted average of all scores
-            total_score = (
-                location_score * 0.3 +
-                hours_score * 0.1 +
-                work_mode_score * 0.2 +
-                accommodations_score * 0.1 +
-                qualification_score * 0.3
-            )
-            
-            job_dict = job.to_dict()
-            scores.append({
-                "job_id": job.id,
-                "company_name": job.company_name,
-                "role_name": job.role_name,
-                "industry": job.get_industry_list(),
-                "weekly_hours": job.weekly_hours,
-                "work_mode": job.work_mode,
-                "location": job.location,
-                "qualifications": job.get_qualifications_list(),
-                "compatibility_score": total_score,
-                "factors": {
-                    "location": location_score,
-                    "hours": hours_score,
-                    "work_mode": work_mode_score,
-                    "accommodations": accommodations_score,
-                    "qualifications": qualification_score
-                }
-            })
-            
-        # Sort jobs by compatibility score
-        sorted_scores = sorted(scores, key=lambda x: x['compatibility_score'], reverse=True)
-        
-        return jsonify({
-            "user_id": str(user.id).zfill(10),
-            "matches": sorted_scores
+    matches = []
+    for job in Job.query.filter_by(application_status='Open').all():
+        total, factors = score(current_user, job)
+        matches.append({
+            'job_id': job.id,
+            'company_name': job.company_name,
+            'role_name': job.role_name,
+            'industry': job.get_industry_list(),
+            'weekly_hours': job.weekly_hours,
+            'work_mode': job.work_mode,
+            'location': job.location,
+            'qualifications': job.get_qualifications_list(),
+            'compatibility_score': total,
+            'factors': factors,
         })
-    except Exception as e:
-        print(f"Error generating matches: {e}")
-        return jsonify({
-            "user_id": str(user.id).zfill(10),
-            "matches": [],
-            "error": "There was an error generating matches. Please try again later."
-        }), 500
-
-@app.route('/api/compatibility/<user_id>/<job_id>', methods=['GET'])
-def get_compatibility(user_id, job_id):
-    # Find the user and job
-    try:
-        user_id = int(user_id)
-    except ValueError:
-        return jsonify({"error": "Invalid user ID"}), 400
-        
-    user = User.query.get(user_id)
-    job = db.session.get(Job, job_id)
-    
-    if not user or not job:
-        return jsonify({"error": "User or job not found"}), 404
-    
-    try:    
-        # Calculate compatibility factors
-        location_score = calculate_location_similarity(user.location, job.location)
-        hours_score = calculate_hours_compatibility(user.hours_per_week, job.weekly_hours)
-        work_mode_score = calculate_work_mode_compatibility(
-            [user.remote_preference, user.hybrid_preference, user.in_person_preference],
-            job.work_mode
-        )
-        
-        accommodations_score = calculate_accommodations_match(
-            user.get_accommodations_list(),
-            job.get_accommodations_list()
-        )
-        
-        # Calculate text similarity between user background and job qualifications
-        user_text = user.educational_background or ""
-        job_text = ' '.join(job.get_qualifications_list())
-        
-        try:
-            vectorizer = TfidfVectorizer()
-            tfidf_matrix = vectorizer.fit_transform([user_text.lower(), job_text.lower()])
-            qualification_score = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])[0][0]
-        except:
-            qualification_score = 0.0
-            
-        # Calculate overall compatibility
-        total_score = (
-            location_score * 0.3 +
-            hours_score * 0.1 +
-            work_mode_score * 0.2 +
-            accommodations_score * 0.1 +
-            qualification_score * 0.3
-        )
-        
-        job_dict = job.to_dict()
-        job_dict.update({
-            "overall_compatibility": total_score,
-            "factors": {
-                "location": location_score,
-                "hours": hours_score,
-                "work_mode": work_mode_score,
-                "accommodations": accommodations_score,
-                "qualifications": qualification_score
-            }
-        })
-        
-        return jsonify(job_dict)
-    except Exception as e:
-        print(f"Error calculating compatibility: {e}")
-        return jsonify({"error": "There was an error calculating compatibility. Please try again later."}), 500
+    matches.sort(key=lambda match: match['compatibility_score'], reverse=True)
+    return jsonify({'user_id': str(current_user.id).zfill(10), 'matches': matches})
 
 @app.route('/api/compatibility/current/<job_id>', methods=['GET'])
 @login_required
 def get_compatibility_current_user(job_id):
-    user = current_user
     job = db.session.get(Job, job_id)
-    
     if not job:
-        return jsonify({"error": "Job not found"}), 404
-        
-    # Calculate compatibility factors
-    location_score = calculate_location_similarity(user.location, job.location)
-    hours_score = calculate_hours_compatibility(user.hours_per_week, job.weekly_hours)
-    work_mode_score = calculate_work_mode_compatibility(
-        [user.remote_preference, user.hybrid_preference, user.in_person_preference],
-        job.work_mode
-    )
-    
-    accommodations_score = calculate_accommodations_match(
-        user.get_accommodations_list(),
-        job.get_accommodations_list()
-    )
-    
-    # Calculate text similarity between user background and job qualifications
-    user_text = user.educational_background or ""
-    job_text = ' '.join(job.get_qualifications_list())
-    
-    try:
-        vectorizer = TfidfVectorizer()
-        tfidf_matrix = vectorizer.fit_transform([user_text.lower(), job_text.lower()])
-        qualification_score = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:2])[0][0]
-    except:
-        qualification_score = 0.0
-        
-    # Calculate overall compatibility
-    total_score = (
-        location_score * 0.3 +
-        hours_score * 0.1 +
-        work_mode_score * 0.2 +
-        accommodations_score * 0.1 +
-        qualification_score * 0.3
-    )
-    
-    job_dict = job.to_dict()
-    job_dict.update({
-        "overall_compatibility": total_score,
-        "factors": {
-            "location": location_score,
-            "hours": hours_score,
-            "work_mode": work_mode_score,
-            "accommodations": accommodations_score,
-            "qualifications": qualification_score
-        }
-    })
-    
-    return jsonify(job_dict)
-
-# Add this debugging route to check authentication status
-@app.route('/debug_auth')
-def debug_auth():
-    debug_info = {
-        "is_authenticated": current_user.is_authenticated,
-        "is_active": current_user.is_active if hasattr(current_user, 'is_active') else "N/A",
-        "is_anonymous": current_user.is_anonymous if hasattr(current_user, 'is_anonymous') else "N/A",
-        "user_type": str(type(current_user)),
-        "current_user_id": getattr(current_user, 'id', None)
-    }
-    return jsonify(debug_info)
-
-@app.route('/clear_session')
-def clear_session():
-    """Emergency route to clear session data if login/logout issues occur"""
-    session.clear()
-    logout_user()
-    flash('Session cleared successfully')
-    return redirect(url_for('index'))
-
+        return jsonify({'error': 'Job not found'}), 404
+    total, factors = score(current_user, job)
+    return jsonify({**job.to_dict(), 'overall_compatibility': total, 'factors': factors})
 
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5001)
+    app.run(port=5001)
